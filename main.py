@@ -131,8 +131,10 @@ GAPS_ELIMINATORIOS = [
     "product owner", "vue.js", "java", "vue js", "salesforce", "sales force", "react", "apex",
     "kubernetes", "kafka", "dot net", ".net", "ruby", "go", "ruby on rails", "angular", "product designer",
     "tester", "quality assurance", "analista de testes", "qa", "fullstack", "maker", "CRO", "ux designer","typescript", "adsales", "marketing",
-    "bi analyst", "offshore", "automation", "cobol", "mainframe", "head of sales", "ai developer", "editor de vídeo", "analista de dados", 
-    "pedreiro", "motorista", "tratorista", "operador de equipamento"
+    "bi analyst", "offshore", "automation", "cobol", "mainframe", "head of sales", "ai developer", "editor de vídeo", "analista de dados",
+    "pedreiro", "motorista", "tratorista", "operador de equipamento",
+    # Cargos que não são de desenvolvimento, mesmo se citarem Flutter
+    "sales", "vendas", "territory", "forward deployed", "recruiter", "recrutador",
 ]
 
 # Vagas dessas empresas são ignoradas em todas as fontes.
@@ -179,6 +181,33 @@ def _chave_sessao(titulo: str, empresa: str) -> str:
 def tem_gap_eliminatorio(titulo):
     t = titulo.lower()
     return any(g in t for g in GAPS_ELIMINATORIOS)
+
+def eh_vaga_flutter(titulo, texto_extra=""):
+    """
+    Só deixa passar vaga de Flutter de verdade.
+
+    As buscas das plataformas (principalmente o LinkedIn guest, com
+    keywords=flutter) NÃO são busca por título: elas devolvem vagas
+    "relacionadas" em que Flutter aparece na descrição, nas skills ou
+    nem aparece — ex.: Territory Sales Manager, Forward Deployed
+    Engineer, IT Analyst. Confiar na busca enche o Telegram de ruído,
+    então a conferência é feita aqui, no título:
+
+    - "Flutter" no título → passa.
+    - Título "Mobile" + Flutter confirmado no texto extra (tags do
+      ProgramaThor ou descrição da Solides) → passa, porque é vaga
+      Flutter com título genérico.
+    - Qualquer outra coisa → bloqueada, mesmo que a plataforma tenha
+      retornado a vaga na busca por "flutter".
+
+    Para Gupy, LinkedIn e Inhire não há texto extra, ou seja, nessas
+    fontes o título precisa dizer Flutter explicitamente.
+    """
+    if re.search(r"\bflutter\b", titulo, re.IGNORECASE):
+        return True
+    if re.search(r"\bmobile\b", titulo, re.IGNORECASE) and texto_extra:
+        return bool(re.search(r"\bflutter\b", texto_extra, re.IGNORECASE))
+    return False
 
 def calcular_match(titulo):
     """
@@ -273,8 +302,15 @@ def registrar_e_enviar(conn, cursor, link, titulo, empresa, data_f, mensagem, fo
     print(f"   ✅ [{nivel_match}] {titulo[:50]}...")
     time.sleep(2)
 
-def filtros_basicos(titulo, empresa=None):
-    """Retorna (bloqueada, motivo) com os filtros de perfil."""
+def filtros_basicos(titulo, empresa=None, texto_extra=""):
+    """Retorna (bloqueada, motivo) com os filtros de perfil.
+
+    texto_extra: tags (ProgramaThor) ou descrição (Solides), quando a
+    fonte oferece. É o que permite aceitar um título "Mobile" genérico
+    com Flutter confirmado fora do título — ver eh_vaga_flutter().
+    """
+    if not eh_vaga_flutter(titulo, texto_extra):
+        return True, f"🚫 Sem Flutter no título: {titulo[:55]}"
     if tem_gap_eliminatorio(titulo):
         return True, f"🚫 Gap: {titulo[:55]}"
     if empresa:
@@ -444,8 +480,9 @@ def buscar_vagas_programathor(conn, cursor):
                     tipo    = spans[5].get_text(strip=True) if len(spans) > 5 else ""
                     tags    = [t.get_text(strip=True) for t in card.select('span.tag-list')]
 
-                    # Filtros básicos (gap no título ou empresa ignorada)
-                    bloqueada, motivo = filtros_basicos(titulo, empresa)
+                    # Filtros básicos (Flutter confirmado, gap ou empresa ignorada).
+                    # As tags confirmam Flutter num título "Mobile" genérico.
+                    bloqueada, motivo = filtros_basicos(titulo, empresa, texto_extra=" ".join(tags))
                     if bloqueada:
                         print(f"   {motivo}")
                         continue
@@ -699,7 +736,16 @@ def buscar_vagas_solides(conn, cursor):
                         link = f"https://{company_slug}.vagas.solides.com.br/vaga/{vacancy_id}"
 
                     empresa = vaga.get('companyName', 'Empresa não informada')
-                    bloqueada, motivo = filtros_basicos(titulo, empresa)
+
+                    # Descrição limpa antes do filtro: ela confirma Flutter
+                    # num título "Mobile" genérico e depois enriquece o match.
+                    description_raw = vaga.get('description', '')
+                    if BS4_DISPONIVEL and description_raw:
+                        description_limpa = BeautifulSoup(description_raw, 'html.parser').get_text(separator=' ')
+                    else:
+                        description_limpa = re.sub(r'<[^>]+>', ' ', description_raw)
+
+                    bloqueada, motivo = filtros_basicos(titulo, empresa, texto_extra=description_limpa)
                     if bloqueada:
                         print(f"   {motivo}")
                         continue
@@ -720,13 +766,6 @@ def buscar_vagas_solides(conn, cursor):
                             data_f = data_iso
                     else:
                         data_f = "Não informado"
-                        
-                    # Tratamento do texto descritivo para enriquecer o match
-                    description_raw = vaga.get('description', '')
-                    if BS4_DISPONIVEL and description_raw:
-                        description_limpa = BeautifulSoup(description_raw, 'html.parser').get_text(separator=' ')
-                    else:
-                        description_limpa = re.sub(r'<[^>]+>', ' ', description_raw)
                         
                     texto_para_match = f"{titulo} {description_limpa}"
                     nivel_match, techs = calcular_match(texto_para_match)
